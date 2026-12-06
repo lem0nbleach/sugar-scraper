@@ -81,10 +81,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fetch.add_argument("-u", "--username", default=None, help="Account to use (default: last used)")
     fetch.add_argument("-o", "--output", default=None, help="Output directory")
-    fetch.add_argument(
+    modes = fetch.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--video",
+        action="store_true",
+        help="Download only video (mp4) into the account's video folder; photo posts keep their photos",
+    )
+    modes.add_argument(
         "--audio",
         action="store_true",
         help="Download only the audio (mp3) into the account's audio folder",
+    )
+    modes.add_argument(
+        "--images",
+        action="store_true",
+        help="Download only the photos (every carousel slide) into the account's images folder",
+    )
+    modes.add_argument(
+        "--both",
+        action="store_true",
+        help="Download both: the video of each reel and the photos of each post, in one run",
     )
     fetch.set_defaults(func=cmd_download)
 
@@ -316,20 +332,25 @@ def cmd_download(args: argparse.Namespace) -> None:
             urls = select(raw or "1", reels)
 
     if not username and urls:
-        match = re.search(r"instagram\.com/([^/]+)/reel/", urls[0])
+        match = re.search(r"instagram\.com/([^/]+)/(?:reel|p|tv)/", urls[0])
         if match:
             username = match.group(1)
 
-    out_dir = (
-        Path(args.output).expanduser()
-        if args.output
-        else browser.account_download_dir(username or "unfiled", audio=args.audio)
-    )
+    out_dir = Path(args.output).expanduser() if args.output else None
     cookie = browser.COOKIE_FILE if browser.COOKIE_FILE.exists() else None
     if cookie is None:
-        print("No exported cookies found; trying without a session (public reels often work).")
+        print("No exported cookies found; trying without a session (public posts often work).")
 
-    failures = download_many(urls, out_dir, cookie, audio=args.audio)
+    failures = download_many(
+        urls,
+        out_dir,
+        cookie,
+        account=username or "unfiled",
+        audio=args.audio,
+        images=args.images,
+        video=args.video,
+        both=args.both,
+    )
     if failures:
         print(
             f"\n{failures}/{len(urls)} download(s) failed. "
@@ -338,19 +359,67 @@ def cmd_download(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def wants_images(url: str, *, images: bool, audio: bool, video: bool = False) -> bool:
+    """True -> photos, False -> video or audio.
+
+    ``--images`` always asks for photos and ``--audio`` always for audio. With
+    ``--video``, ``--both`` or no flag at all the post decides: a reel is a
+    video, and a /p/ post only has photos, so its photos are saved instead of
+    failing on a missing video format.
+    """
+    if images:
+        return True
+    if audio:
+        return False
+    return "/p/" in url
+
+
+def target_dir(
+    url: str,
+    out_dir: Path | None,
+    account: str,
+    *,
+    images: bool,
+    audio: bool,
+    video: bool = False,
+) -> tuple[Path, str]:
+    kind = "images" if wants_images(url, images=images, audio=audio, video=video) else ("audio" if audio else "video")
+    if out_dir is not None:
+        directory = Path(out_dir)
+    else:
+        directory = browser.account_download_dir(
+            account, audio=kind == "audio", images=kind == "images"
+        )
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory, kind
+
+
 def download_many(
     urls: list[str],
-    out_dir: Path,
+    out_dir: Path | None,
     cookie: Path | None,
     *,
+    account: str = "unfiled",
     audio: bool = False,
+    images: bool = False,
+    video: bool = False,
+    both: bool = False,
 ) -> int:
     failures = 0
     for url in urls:
+        directory, kind = target_dir(
+            url, out_dir, account, images=images, audio=audio, video=video or both
+        )
         print(f"\nDownloading {url}")
         try:
-            path = downloader.download(url, out_dir, cookie, audio=audio)
-            print(f"  saved to {path}")
+            if kind == "images":
+                saved = downloader.download_images(url, directory, cookie)
+                for path in saved:
+                    print(f"  saved to {path}")
+            else:
+                path = downloader.download(url, directory, cookie, audio=kind == "audio")
+                print(f"  saved to {path}")
         except downloader.DownloadFailed as exc:
             failures += 1
             print(f"  failed: {exc}")
