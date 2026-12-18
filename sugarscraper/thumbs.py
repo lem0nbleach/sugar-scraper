@@ -41,6 +41,22 @@ class ThumbnailFailed(RuntimeError):
     """A cover image could not be downloaded or processed."""
 
 
+class _QuietLogger:
+    """yt-dlp prints its own ERROR lines; callers report failures instead."""
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def info(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        pass
+
+    def error(self, message: str) -> None:
+        pass
+
+
 def preview_path(shortcode: str) -> Path:
     return browser.THUMBNAIL_DIR / f"{_safe_code(shortcode)}.jpg"
 
@@ -227,6 +243,7 @@ def _fetch_with_ytdlp(
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 20,
+        "logger": _QuietLogger(),
     }
     if cookiefile is not None and Path(cookiefile).exists():
         options["cookiefile"] = str(cookiefile)
@@ -238,7 +255,11 @@ def _fetch_with_ytdlp(
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=True)
         except yt_dlp.utils.DownloadError as exc:
-            raise ThumbnailFailed(str(exc)) from exc
+            lines = str(exc).strip().splitlines()
+            detail = lines[0] if lines else "yt-dlp could not read this reel"
+            if detail.startswith("ERROR:"):
+                detail = detail[len("ERROR:") :].strip()
+            raise ThumbnailFailed(detail) from exc
 
         images = sorted(
             path

@@ -2115,7 +2115,8 @@ class App:
         fresh = pulled + [reel.to_dict() for reel in reels]
         if fresh:
             self._publish_shared(username)
-            self._fetch_thumbnail_records(fresh)
+        # Sync only collects links; covers for the new rows are queued lazily by
+        # the auto-preview worker as they scroll into view.
 
     def _pull_shared(
         self,
