@@ -17,6 +17,11 @@ def add_scrape_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-u", "--username", default=DEFAULT_USERNAME)
     parser.add_argument("--browser", choices=BROWSERS, default="firefox")
     parser.add_argument("--headless", action="store_true", help="Run the browser without a window")
+    parser.add_argument(
+        "--posts",
+        action="store_true",
+        help="Also collect regular posts (photo posts and carousels), not only reels",
+    )
     parser.add_argument("--max-scrolls", type=int, default=600)
     parser.add_argument("--debug", action="store_true", help="Print API/DOM harvesting details")
 
@@ -189,8 +194,12 @@ def scrape_and_save(
         if pulled_urls:
             payload = store.load(args.username)
     setattr(args, "pulled_urls", pulled_urls)
-    known = store.shortcodes(payload) if stop_on_known else set()
-    label = "new" if stop_on_known else "all"
+    include_posts = bool(getattr(args, "posts", False))
+    backfill = include_posts and not collect.posts_backfilled(args.username)
+    effective_stop = (stop_on_known or include_posts) and not backfill
+    known = store.shortcodes(payload) if effective_stop else set()
+    label = "new" if effective_stop else "all"
+    kinds = " reels and posts" if include_posts else " reels"
     with browser.browser_context(
         headless=args.headless,
         engine=args.browser,
@@ -203,19 +212,27 @@ def scrape_and_save(
                 "Not logged in. Log in to Instagram in Firefox and rerun, "
                 "or run `sugar login --force`."
             )
-        print(f"Collecting {label} reel(s) for @{args.username} ... (this can take a few minutes)")
+        print(f"Collecting {label}{kinds} for @{args.username} ... (this can take a few minutes)")
+        if backfill:
+            print(
+                "First posts run: scrolling the whole grid once so older posts are found too."
+            )
         reels = collect.collect_reels(
             ctx,
             args.username,
             max_scrolls=args.max_scrolls,
             limit=limit,
             known=known,
-            stop_on_known=stop_on_known,
+            stop_on_known=effective_stop,
+            include_posts=include_posts,
             debug=args.debug,
         )
 
+    if include_posts and reels:
+        collect.mark_posts_backfilled(args.username)
+
     if not reels:
-        if stop_on_known:
+        if effective_stop:
             print("\nNo new reels found.")
             return []
         sys.exit(
@@ -223,11 +240,12 @@ def scrape_and_save(
             "Try the browser snippet in browser-snippet.js as a fallback."
         )
 
-    paths = store.save(reels, args.username, merge=stop_on_known)
+    paths = store.save(reels, args.username, merge=effective_stop)
     _publish_shared(args.username)
     dated = sum(1 for reel in reels if reel.taken_at is not None)
     estimated = sum(1 for reel in reels if reel.estimated)
-    print(f"\nScraped {len(reels)} {'new ' if stop_on_known else ''}reel(s)")
+    noun = "link(s)" if include_posts else "reel(s)"
+    print(f"\nScraped {len(reels)} {'new ' if effective_stop else ''}{noun}")
     if estimated:
         print(
             f"Dates resolved for {dated}/{len(reels)} reels "
