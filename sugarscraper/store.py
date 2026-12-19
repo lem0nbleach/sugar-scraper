@@ -110,14 +110,25 @@ def _records_of(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
     return [record for record in payload.get("reels", []) if isinstance(record, dict)]
 
 
+def canonical_kind(record: dict[str, Any] | None) -> str:
+    """Reels and posts both live in the archive; keep which is which."""
+    return "post" if str((record or {}).get("kind") or "") == "post" else "reel"
+
+
+def canonical_url(record: dict[str, Any] | None, username: str, code: str) -> str:
+    segment = "p" if canonical_kind(record) == "post" else "reel"
+    return f"https://www.instagram.com/{username}/{segment}/{code}/"
+
+
 def _canonical(record: dict[str, Any], username: str) -> dict[str, Any]:
     code = str(record.get("shortcode") or "")
     clean: dict[str, Any] = {
         "shortcode": code,
-        "url": f"https://www.instagram.com/{username}/reel/{code}/",
+        "url": canonical_url(record, username, code),
         "taken_at": record.get("taken_at") if isinstance(record.get("taken_at"), int) else None,
         "posted_at": record.get("posted_at") if isinstance(record.get("posted_at"), str) else None,
         "estimated": bool(record.get("estimated")),
+        "kind": canonical_kind(record),
     }
     thumb = record.get("thumbnail_url")
     if isinstance(thumb, str) and thumb.startswith("https://"):

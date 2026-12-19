@@ -187,9 +187,12 @@ def sanitize_records(username: str, payload: Any) -> list[dict[str, Any]]:
         if not _SHORTCODE.fullmatch(code) or code in seen:
             continue
         seen.add(code)
+        kind = "post" if str(record.get("kind") or "") == "post" else "reel"
+        segment = "p" if kind == "post" else "reel"
         clean: dict[str, Any] = {
             "shortcode": code,
-            "url": f"https://www.instagram.com/{username}/reel/{code}/",
+            "kind": kind,
+            "url": f"https://www.instagram.com/{username}/{segment}/{code}/",
             "taken_at": record.get("taken_at") if isinstance(record.get("taken_at"), int) else None,
             "posted_at": record.get("posted_at")
             if isinstance(record.get("posted_at"), str)

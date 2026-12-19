@@ -1,4 +1,4 @@
-"""Collect reel shortcodes for a profile, newest first."""
+"""Collect reel and post shortcodes for a profile, newest first."""
 
 from __future__ import annotations
 
@@ -13,6 +13,12 @@ from playwright.sync_api import BrowserContext, Page, Response
 from . import browser
 
 REEL_HREF_RE = re.compile(r"/reels?/([A-Za-z0-9_-]{5,})")
+POST_HREF_RE = re.compile(r"/p/([A-Za-z0-9_-]{5,})")
+KIND_REEL = "reel"
+KIND_POST = "post"
+REEL_PRODUCT_TYPES = frozenset({"clips"})
+POST_PRODUCT_TYPES = frozenset({"feed", "carousel_container", "igtv"})
+BACKFILL_FILE = "posts-backfill.json"
 API_HINTS = ("graphql", "/api/v1/")
 TIMESTAMP_KEYS = ("taken_at_timestamp", "taken_at", "date_gmt", "date", "created_at")
 THUMBNAIL_KEYS = ("display_url", "thumbnail_src", "thumbnail_url")
@@ -32,14 +38,21 @@ class Reel:
     taken_at: int | None
     estimated: bool = False
     thumbnail_url: str | None = None
+    kind: str = KIND_REEL
+
+    @property
+    def is_post(self) -> bool:
+        return self.kind == KIND_POST
 
     @property
     def url(self) -> str:
-        return f"https://www.instagram.com/{self.username}/reel/{self.shortcode}/"
+        segment = "p" if self.is_post else "reel"
+        return f"https://www.instagram.com/{self.username}/{segment}/{self.shortcode}/"
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
             "shortcode": self.shortcode,
+            "kind": self.kind,
             "url": self.url,
             "taken_at": self.taken_at,
             "posted_at": iso(self.taken_at),
@@ -48,6 +61,80 @@ class Reel:
         if self.thumbnail_url:
             payload["thumbnail_url"] = self.thumbnail_url
         return payload
+
+
+def kind_from_href(href: str) -> tuple[str, str] | None:
+    """Return (kind, shortcode) for a reel or post link."""
+    if not href:
+        return None
+    match = POST_HREF_RE.search(href)
+    if match:
+        return KIND_POST, match.group(1)
+    match = REEL_HREF_RE.search(href)
+    if match:
+        return KIND_REEL, match.group(1)
+    return None
+
+
+def kind_from_meta(meta: dict[str, Any] | None) -> str | None:
+    """Work out whether a node is a reel or a regular post."""
+    if not meta:
+        return None
+    product_type = str(meta.get("product_type") or "")
+    if product_type in POST_PRODUCT_TYPES:
+        return KIND_POST
+    if product_type in REEL_PRODUCT_TYPES:
+        return KIND_REEL
+    typename = str(meta.get("typename") or "")
+    if typename:
+        lowered = typename.lower()
+        if "video" in lowered:
+            return KIND_REEL
+        if "image" in lowered or "sidecar" in lowered:
+            return KIND_POST
+    is_video = meta.get("is_video")
+    if is_video is True:
+        return KIND_REEL
+    if is_video is False:
+        return KIND_POST
+    return None
+
+
+def backfill_marker() -> Any:
+    return browser.DATA_DIR / BACKFILL_FILE
+
+
+def posts_backfilled(username: str) -> bool:
+    """True once the one-time unbounded pass has run for this account."""
+    path = backfill_marker()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    accounts = payload.get("accounts") if isinstance(payload, dict) else None
+    return isinstance(accounts, list) and username.lower() in {
+        str(name).lower() for name in accounts
+    }
+
+
+def mark_posts_backfilled(username: str) -> None:
+    path = backfill_marker()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    accounts = payload.get("accounts")
+    if not isinstance(accounts, list):
+        accounts = []
+    if username.lower() not in {str(name).lower() for name in accounts}:
+        accounts.append(username)
+    payload["accounts"] = accounts
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
 
 
 def iso(ts: int | None) -> str | None:
@@ -69,6 +156,7 @@ def collect_reels(
     limit: int | None = None,
     known: set[str] | None = None,
     stop_on_known: bool = False,
+    include_posts: bool = False,
     debug: bool = False,
 ) -> list[Reel]:
     page = browser.open_page(ctx)
@@ -99,14 +187,22 @@ def collect_reels(
 
     page.on("response", on_response)
     try:
-        page.goto(f"https://www.instagram.com/{username}/reels/", wait_until="domcontentloaded")
+        start = (
+            f"https://www.instagram.com/{username}/"
+            if include_posts
+            else f"https://www.instagram.com/{username}/reels/"
+        )
+        page.goto(start, wait_until="domcontentloaded")
         dismiss_overlays(page)
         harvest_embedded(page, found, stats)
 
         discovered: dict[str, int] = {}
+        kinds: dict[str, str] = {}
         scroll_and_collect(
             page,
             discovered,
+            kinds=kinds,
+            include_posts=include_posts,
             max_scrolls=max_scrolls,
             poll_ms=poll_ms,
             settle=settle,
@@ -114,18 +210,26 @@ def collect_reels(
             known=known if stop_on_known else None,
             debug=debug,
         )
-        harvest_dom(page, discovered)
+        harvest_dom(page, discovered, kinds, include_posts)
         harvest_embedded(page, found, stats)
 
         codes = list(discovered)
         for code, meta in found.items():
+            kind = kind_from_meta(meta)
             if code in discovered:
+                # the grid tells us what kind a discovered code is
+                if kind is not None:
+                    kinds.setdefault(code, kind)
                 continue
             if (meta.get("owner") or "").lower() != username.lower():
                 continue
-            # Instagram labels reels as product_type "clips"; skip normal posts.
-            if meta.get("product_type") != "clips":
+            # Instagram labels reels as product_type "clips"; anything else
+            # is a regular post and only wanted with include_posts.
+            if kind is None:
                 continue
+            if kind == KIND_POST and not include_posts:
+                continue
+            kinds.setdefault(code, kind)
             codes.append(code)
 
         if debug:
@@ -153,6 +257,7 @@ def collect_reels(
                     ts,
                     estimated,
                     thumbnail_from_meta(found.get(code)),
+                    kinds.get(code, KIND_REEL),
                 )
             )
 
@@ -217,6 +322,12 @@ def absorb(
                 meta.setdefault("owner", owner)
             if product_type:
                 meta.setdefault("product_type", product_type)
+            is_video = node.get("is_video")
+            if isinstance(is_video, bool):
+                meta.setdefault("is_video", is_video)
+            typename = node.get("__typename") or node.get("typename")
+            if isinstance(typename, str):
+                meta.setdefault("typename", typename)
             thumb = thumbnail_from_node(node)
             if thumb:
                 meta.setdefault("thumbnail_url", thumb)
@@ -367,35 +478,48 @@ def harvest_embedded(
             continue
 
 
-def harvest_dom(page: Page, discovered: dict[str, int]) -> list[str]:
+def harvest_dom(
+    page: Page,
+    discovered: dict[str, int],
+    kinds: dict[str, str] | None = None,
+    include_posts: bool = False,
+) -> list[str]:
     added: list[str] = []
-    for code in dom_shortcodes(page):
+    for kind, code in dom_links(page, include_posts):
+        if kinds is not None and kind:
+            kinds.setdefault(code, kind)
         if code not in discovered:
             discovered[code] = len(discovered)
             added.append(code)
     return added
 
 
-def dom_shortcodes(page: Page) -> list[str]:
+def dom_links(page: Page, include_posts: bool = False) -> list[tuple[str, str]]:
+    selector = 'a[href*="/reel/"]' if not include_posts else 'a[href*="/reel/"], a[href*="/p/"]'
     try:
         hrefs = page.eval_on_selector_all(
-            'a[href*="/reel/"]',
+            selector,
             "els => els.map(e => e.getAttribute('href'))",
         )
     except Exception:
         return []
 
-    codes: list[str] = []
+    links: list[tuple[str, str]] = []
     seen: set[str] = set()
     for href in hrefs or []:
-        match = REEL_HREF_RE.search(href or "")
-        if not match:
+        found = kind_from_href(href or "")
+        if found is None:
             continue
-        code = match.group(1)
-        if code not in seen:
-            seen.add(code)
-            codes.append(code)
-    return codes
+        kind, code = found
+        if code in seen:
+            continue
+        seen.add(code)
+        links.append((kind, code))
+    return links
+
+
+def dom_shortcodes(page: Page, include_posts: bool = False) -> list[str]:
+    return [code for _, code in dom_links(page, include_posts)]
 
 
 def dismiss_overlays(page: Page) -> None:
@@ -441,6 +565,8 @@ def scroll_and_collect(
     settle: int,
     stop_at: int | None = None,
     known: set[str] | None = None,
+    kinds: dict[str, str] | None = None,
+    include_posts: bool = False,
     debug: bool,
 ) -> None:
     stable = 0
@@ -448,18 +574,19 @@ def scroll_and_collect(
     last_count = 0
 
     for _ in range(max_scrolls):
-        added = harvest_dom(page, discovered)
+        added = harvest_dom(page, discovered, kinds, include_posts)
         if should_stop_on_known(len(discovered), added, known):
             break
         try:
             page.evaluate(
-                """() => {
-                    const links = document.querySelectorAll('a[href*="/reel/"]');
+                """(selector) => {
+                    const links = document.querySelectorAll(selector);
                     const last = links[links.length - 1];
                     if (last) last.scrollIntoView({ block: 'end' });
                     const doc = document.scrollingElement || document.documentElement;
                     window.scrollTo(0, doc.scrollHeight);
-                }"""
+                }""",
+                "a[href*='/reel/']" if not include_posts else "a[href*='/reel/'], a[href*='/p/']",
             )
             page.wait_for_timeout(poll_ms)
             height = int(
