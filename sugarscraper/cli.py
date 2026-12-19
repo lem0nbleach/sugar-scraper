@@ -7,7 +7,15 @@ import re
 import sys
 from pathlib import Path
 
-from . import browser, collect, download as downloader, firefox, remote, store
+from . import (
+    browser,
+    collect,
+    download as downloader,
+    firefox,
+    history,
+    remote,
+    store,
+)
 
 DEFAULT_USERNAME = "angelina.zhq"
 BROWSERS = ("firefox", "chromium")
@@ -68,6 +76,21 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("-o", "--output", default=None, help="Output directory")
     run.set_defaults(func=cmd_run)
 
+    logged = sub.add_parser("history", help="Show what has already been downloaded")
+    logged.add_argument("-u", "--username", default=None, help="Account to show (default: last used)")
+    logged.add_argument(
+        "--forget",
+        metavar="SHORTCODE",
+        default=None,
+        help="Forget a single saved item",
+    )
+    logged.add_argument(
+        "--clear",
+        action="store_true",
+        help="Forget every saved item for the account",
+    )
+    logged.set_defaults(func=cmd_history)
+
     listing = sub.add_parser("list", help="Show the saved links, newest first")
     listing.add_argument("-u", "--username", default=None, help="Account to show (default: last used)")
     listing.add_argument("-n", "--limit", type=int, default=None)
@@ -85,6 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--audio",
         action="store_true",
         help="Download only the audio (mp3) into the account's audio folder",
+    )
+    fetch.add_argument(
+        "--force",
+        action="store_true",
+        help="Download even items that are already in the history",
     )
     fetch.set_defaults(func=cmd_download)
 
@@ -320,16 +348,27 @@ def cmd_download(args: argparse.Namespace) -> None:
         if match:
             username = match.group(1)
 
+    account = username or "unfiled"
+    if not getattr(args, "force", False):
+        kept = [url for url in urls if not history.has(account, url_shortcode(url), "audio" if args.audio else "video")]
+        skipped = len(urls) - len(kept)
+        if skipped:
+            print(f"Skipping {skipped} item(s) already in the history. Use --force to download them again.")
+        urls = kept
+        if not urls:
+            print("Nothing left to download.")
+            return
+
     out_dir = (
         Path(args.output).expanduser()
         if args.output
-        else browser.account_download_dir(username or "unfiled", audio=args.audio)
+        else browser.account_download_dir(account, audio=args.audio)
     )
     cookie = browser.COOKIE_FILE if browser.COOKIE_FILE.exists() else None
     if cookie is None:
         print("No exported cookies found; trying without a session (public reels often work).")
 
-    failures = download_many(urls, out_dir, cookie, audio=args.audio)
+    failures = download_many(urls, out_dir, cookie, audio=args.audio, account=account)
     if failures:
         print(
             f"\n{failures}/{len(urls)} download(s) failed. "
@@ -344,17 +383,64 @@ def download_many(
     cookie: Path | None,
     *,
     audio: bool = False,
+    account: str | None = None,
 ) -> int:
     failures = 0
+    mode = "audio" if audio else "video"
     for url in urls:
         print(f"\nDownloading {url}")
         try:
             path = downloader.download(url, out_dir, cookie, audio=audio)
             print(f"  saved to {path}")
+            if account:
+                history.add(
+                    account,
+                    {"shortcode": url_shortcode(url), "url": url},
+                    [path],
+                    mode=mode,
+                )
         except downloader.DownloadFailed as exc:
             failures += 1
             print(f"  failed: {exc}")
     return failures
+
+
+def cmd_history(args: argparse.Namespace) -> None:
+    payload = store.load(getattr(args, "username", None))
+    username = getattr(args, "username", None)
+    if not username and payload:
+        username = payload.get("username")
+    account = username or "unfiled"
+    if getattr(args, "clear", False):
+        removed = history.clear(account)
+        print(f"Forgot {removed} item(s) for @{account}.")
+        return
+    forget = getattr(args, "forget", None)
+    if forget:
+        removed = history.forget(account, forget)
+        print("Forgot it." if removed else "No such item in the history.")
+        return
+    entries = history.entries(account)
+    if not entries:
+        print(f"No downloads recorded for @{account}.")
+        return
+    print("{:<17} {:<22} {:>5}  link".format("when", "type", "files"))
+    for entry in entries:
+        when = str(entry.get("at") or "")[:16].replace("T", " ")
+        label = "{} \u00b7 {}".format(
+            entry.get("kind", "reel"), entry.get("mode", "video")
+        )
+        files = entry.get("count") or 1
+        print(
+            "{:<17} {:<22} {:>5}  {}".format(
+                when, label, files, entry.get("url", "")
+            )
+        )
+
+
+def url_shortcode(url: str) -> str:
+    match = re.search(r"instagram\.com/(?:[^/]+/)?(?:p|reel|tv)/([A-Za-z0-9_-]+)", url)
+    return match.group(1) if match else url
 
 
 def select(selection: str, reels: list[dict]) -> list[str]:

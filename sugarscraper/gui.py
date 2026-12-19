@@ -28,6 +28,7 @@ from . import (
     collect,
     download as downloader,
     firefox,
+    history,
     remote,
     store,
     thumbs,
@@ -1091,7 +1092,7 @@ class App:
                 image=self._thumb_for(record),
                 values=(
                     self._check_mark(code),
-                    self._format_posted(record),
+                    self._history_mark(record) + self._format_posted(record),
                     record.get("url", ""),
                     "Copy",
                 ),
@@ -2283,6 +2284,12 @@ class App:
 
     # ---------------------------------------------------------------- downloads
 
+    def _history_mark(self, record: dict[str, Any]) -> str:
+        code = str(record.get("shortcode") or "")
+        if not code:
+            return ""
+        return "\u2713 " if history.has(self.username, code) else ""
+
     def _download_targets(self) -> list[dict[str, Any]]:
         if self.checked:
             targets = [
@@ -2366,6 +2373,12 @@ class App:
             try:
                 path = downloader.download(str(url), out_dir, cookie, audio=audio)
                 self.post_log(f"  saved to {path}")
+                history.add(
+                    account,
+                    record,
+                    [path],
+                    mode="audio" if audio else "video",
+                )
             except downloader.DownloadFailed as exc:
                 failures += 1
                 self.post_log(f"  failed: {exc}")
@@ -2374,6 +2387,8 @@ class App:
         self.post_log(
             f"Done ({kind}). {succeeded} succeeded, {failures} failed. Folder: {out_dir}"
         )
+        if succeeded:
+            self.queue.put(("refresh", None))
 
     def _cookie_file(self) -> Path | None:
         if browser.COOKIE_FILE.exists():
