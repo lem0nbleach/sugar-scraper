@@ -33,9 +33,12 @@ def account_download_root(username: str) -> Path:
     return DOWNLOAD_DIR / account_slug(username)
 
 
-def account_download_dir(username: str, *, audio: bool = False) -> Path:
-    """Video goes to <user>/video, audio to <user>/audio."""
-    return account_download_root(username) / ("audio" if audio else "video")
+def account_download_dir(
+    username: str, *, audio: bool = False, images: bool = False
+) -> Path:
+    """Video goes to <user>/video, audio to <user>/audio, photos to <user>/images."""
+    folder = "images" if images else ("audio" if audio else "video")
+    return account_download_root(username) / folder
 
 _VIEWPORT = {"width": 1280, "height": 900}
 _CHROME_ARGS = ["--disable-blink-features=AutomationControlled"]
