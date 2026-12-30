@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Thin wrapper so `sugar-gui` works from the Nix dev shell.
+exec python -m sugarscraper.gui "$@"

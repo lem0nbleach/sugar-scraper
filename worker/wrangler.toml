@@ -1,0 +1,15 @@
+name = "sugar-feed"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# Plain configuration. The GitHub repo is public, so clients read feeds anonymously.
+[vars]
+GITHUB_REPO = "lem0nbleach/sugar-scraper"
+GITHUB_BRANCH = "main"
+FEED_DIR = "feeds"
+# Only these comma-separated handles are served or accepted; everything else is local.
+SHARED_USERS = "angelina.zhq"
+
+# Secrets (set once, never in this file):
+#   wrangler secret put GITHUB_TOKEN   # fine-grained PAT, Contents: Read and write
+#   wrangler secret put PUBLISH_KEY    # optional shared key; required by clients if set

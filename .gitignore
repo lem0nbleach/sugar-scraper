@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+downloads/
+*.egg-info/
+build/
+dist/
+.DS_Store
+.direnv/
+result
+result-*
+installer/output/
+.pytest_cache/
+*.zip
