@@ -1,0 +1,27 @@
+[project]
+name = "sugarscraper"
+version = "0.2.0"
+description = "Collect Instagram reel links for a profile in post-date order and download them with yt-dlp."
+requires-python = ">=3.10"
+dependencies = [
+    "playwright>=1.44",
+    "yt-dlp>=2024.8.6",
+    "imageio-ffmpeg>=0.5",
+    "pillow>=10",
+]
+
+[project.scripts]
+sugar = "sugarscraper.cli:main"
+
+[project.gui-scripts]
+sugar-gui = "sugarscraper.gui:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sugarscraper*"]
+
+[tool.setuptools.package-data]
+sugarscraper = ["seed/*.json", "assets/*.ico"]

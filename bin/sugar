@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Thin wrapper so `sugar ...` works from the Nix dev shell without pip install.
+exec python -m sugarscraper "$@"
